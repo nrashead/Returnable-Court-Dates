@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Returnable Court Date Calculator (Alpha-Based)</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+    body { margin: 0; padding: 24px; background: #f6f7f9; color: #111; }
+    .wrap { max-width: 820px; margin: 0 auto; }
+    .card { background: #fff; border-radius: 14px; padding: 18px; box-shadow: 0 6px 18px rgba(0,0,0,.08); }
+    h1 { font-size: 20px; margin: 0 0 10px; }
+    p.note { margin: 8px 0 0; color: #444; line-height: 1.35; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+    label { display: block; font-weight: 600; margin-bottom: 6px; }
+    input[type="date"], input[type="text"], select {
+      width: 100%; padding: 10px 12px; border: 1px solid #d5d9e0; border-radius: 10px;
+      font-size: 14px; background: #fff;
+    }
+    .row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+    .pill { display:inline-flex; gap:8px; align-items:center; padding: 8px 10px; border-radius: 999px; border:1px solid #d5d9e0; background:#fff; }
+    .btns { display:flex; gap:10px; margin-top:14px; flex-wrap: wrap; }
+    button {
+      padding: 10px 14px; border: 0; border-radius: 10px; cursor: pointer; font-weight: 700;
+      background: #111; color: #fff;
+    }
+    button.secondary { background: #e9ecf2; color: #111; font-weight: 700; }
+    .result { margin-top: 14px; padding: 14px; border-radius: 12px; background: #f1f5ff; border: 1px solid #d6e3ff; }
+    .result h2 { font-size: 16px; margin: 0 0 8px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .small { font-size: 12px; color: #555; margin-top: 8px; }
+    .warn { background:#fff4e5; border:1px solid #ffd199; padding:12px; border-radius:12px; margin-top:12px; }
+    .warn strong { display:block; margin-bottom:6px; }
+    @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>Returnable Court Date Calculator (Alpha-Based)</h1>
+    <p class="note">
+      Uses the “Returnable Court Dates 2026” chart logic: Adults are grouped by last-name initial (A–F / G–N / O–Z) and Youth uses the Youth column.
+      (Adults: Court Room 103 @ 2:00PM; Youth: Court Room 203 @ 2:00PM; Fingerprints after first appearance date, Mon–Fri @ 9:30AM.)
+    </p>
+
+    <div class="grid">
+      <div>
+        <label for="arrestDate">Arrest date</label>
+        <input id="arrestDate" type="date" />
+      </div>
+
+      <div>
+        <label>Type</label>
+        <div class="row">
+          <label class="pill"><input type="radio" name="ptype" value="adult" checked /> Adult</label>
+          <label class="pill"><input type="radio" name="ptype" value="youth" /> Youth</label>
+        </div>
+      </div>
+
+      <div id="alphaBox">
+        <label for="lastInitial">Last name initial (Adult alpha group)</label>
+        <input id="lastInitial" type="text" inputmode="text" maxlength="1" placeholder="e.g., S" />
+        <div class="small">A–F = Mondays, G–N = Wednesdays, O–Z = Thursdays (per chart).</div>
+      </div>
+
+      <div>
+        <label for="mode">Match using</label>
+        <select id="mode">
+          <option value="weekContaining">Week containing arrest date (recommended)</option>
+          <option value="weekStart">Week start only (exact start date)</option>
+        </select>
+        <div class="small">If your office uses a different rule than “week containing arrest date”, tell me and I’ll adjust.</div>
+      </div>
+    </div>
+
+    <div class="btns">
+      <button id="calcBtn">Calculate</button>
+      <button class="secondary" id="todayBtn" type="button">Set arrest date = today</button>
+      <button class="secondary" id="resetBtn" type="button">Reset</button>
+    </div>
+
+    <div id="out"></div>
+
+    <div class="warn">
+      <strong>Important:</strong>
+      This tool outputs the returnable court date from the chart. It does not validate charge-approval/sworn status, warrants, bail conditions, etc.
+    </div>
+
+    <div class="small">
+      Data source: Returnable Court Dates 2026 chart. Keep this file updated if your table changes.
+    </div>
+  </div>
+</div>
+
+<script>
+  // Helper: parse "YYYY-MM-DD" as local date (not UTC) to avoid timezone drift.
+  function parseLocalDate(yyyyMmDd) {
+    const [y,m,d] = yyyyMmDd.split("-").map(Number);
+    return new Date(y, m-1, d);
+  }
+  function fmtDate(d) {
+    // Format like "Feb 23, 2026"
+    const opts = { year: "numeric", month: "short", day: "numeric" };
+    return d.toLocaleDateString(undefined, opts);
+  }
+  function toISODate(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth()+1).padStart(2,"0");
+    const day = String(d.getDate()).padStart(2,"0");
+    return `${y}-${m}-${day}`;
+  }
+  function isBetweenInclusive(d, start, end) {
+    const t = d.getTime(), a = start.getTime(), b = end.getTime();
+    return t >= a && t <= b;
+  }
+
+  // Alpha grouping for Adults
+  function adultGroup(initial) {
+    if (!initial) return null;
+    const c = initial.toUpperCase().charCodeAt(0);
+    if (c < 65 || c > 90) return null;
+    if (c >= 65 && c <= 70) return "AF";     // A-F
+    if (c >= 71 && c <= 78) return "GN";     // G-N
+    return "OZ";                              // O-Z
+  }
+
+  // === TABLE DATA (from your PDF) ===
+  // Each row: weekStart, weekEnd, adultsAF, adultsGN, adultsOZ, youth
+  // Dates stored as ISO strings for clarity.
+  const rows = [
+    // Page 1
+    { ws:"2026-01-05", we:"2026-01-11", AF:"2026-02-23", GN:"2026-02-18", OZ:"2026-02-26", Y:"2026-02-17" },
+    { ws:"2026-01-12", we:"2026-01-18", AF:"2026-03-02", GN:"2026-02-25", OZ:"2026-03-05", Y:"2026-03-03" },
+    { ws:"2026-01-19", we:"2026-01-25", AF:"2026-03-09", GN:"2026-03-04", OZ:"2026-03-12", Y:"2026-03-17" },
+    { ws:"2026-01-26", we:"2026-02-01", AF:"2026-03-16", GN:"2026-03-11", OZ:"2026-03-19", Y:"2026-03-17" },
+    { ws:"2026-02-02", we:"2026-02-08", AF:"2026-03-23", GN:"2026-03-18", OZ:"2026-03-19", Y:"2026-03-31" },
+    { ws:"2026-02-09", we:"2026-02-15", AF:"2026-03-30", GN:"2026-03-25", OZ:"2026-03-26", Y:"2026-03-31" },
+    { ws:"2026-02-16", we:"2026-02-22", AF:"2026-04-13", GN:"2026-04-01", OZ:"2026-04-02", Y:"2026-04-14" },
+    { ws:"2026-02-23", we:"2026-03-01", AF:"2026-04-13", GN:"2026-04-08", OZ:"2026-04-09", Y:"2026-04-14" },
+    { ws:"2026-03-02", we:"2026-03-08", AF:"2026-04-20", GN:"2026-04-08", OZ:"2026-04-16", Y:"2026-04-14" },
+    { ws:"2026-03-09", we:"2026-03-15", AF:"2026-04-27", GN:"2026-04-22", OZ:"2026-04-23", Y:"2026-04-28" },
+    { ws:"2026-03-16", we:"2026-03-22", AF:"2026-05-04", GN:"2026-04-29", OZ:"2026-04-30", Y:"2026-04-28" },
+    { ws:"2026-03-23", we:"2026-03-29", AF:"2026-05-11", GN:"2026-05-06", OZ:"2026-05-07", Y:"2026-05-12" },
+    { ws:"2026-03-30", we:"2026-04-05", AF:"2026-05-25", GN:"2026-05-13", OZ:"2026-05-14", Y:"2026-05-12" },
+    { ws:"2026-04-06", we:"2026-04-12", AF:"2026-05-25", GN:"2026-05-20", OZ:"2026-05-21", Y:"2026-05-26" },
+    { ws:"2026-04-13", we:"2026-04-19", AF:"2026-06-01", GN:"2026-05-27", OZ:"2026-05-28", Y:"2026-05-26" },
+    { ws:"2026-04-20", we:"2026-04-26", AF:"2026-06-08", GN:"2026-06-03", OZ:"2026-06-04", Y:"2026-06-09" },
+    { ws:"2026-04-27", we:"2026-05-03", AF:"2026-06-15", GN:"2026-06-10", OZ:"2026-06-11", Y:"2026-06-09" },
+    { ws:"2026-05-04", we:"2026-05-10", AF:"2026-06-22", GN:"2026-06-17", OZ:"2026-06-18", Y:"2026-06-23" },
+    { ws:"2026-05-11", we:"2026-05-17", AF:"2026-06-29", GN:"2026-06-24", OZ:"2026-06-25", Y:"2026-06-23" },
+    { ws:"2026-05-18", we:"2026-05-24", AF:"2026-07-06", GN:"2026-07-08", OZ:"2026-07-02", Y:"2026-07-07" },
+
+    // Page 2
+    { ws:"2026-05-25", we:"2026-05-31", AF:"2026-07-13", GN:"2026-07-08", OZ:"2026-07-09", Y:"2026-07-07" },
+    { ws:"2026-06-01", we:"2026-06-07", AF:"2026-07-20", GN:"2026-07-15", OZ:"2026-07-16", Y:"2026-07-21" },
+    { ws:"2026-06-08", we:"2026-06-14", AF:"2026-07-27", GN:"2026-07-22", OZ:"2026-07-23", Y:"2026-07-21" },
+    { ws:"2026-06-15", we:"2026-06-21", AF:"2026-08-10", GN:"2026-07-29", OZ:"2026-07-23", Y:"2026-08-04" },
+    { ws:"2026-06-22", we:"2026-06-28", AF:"2026-08-10", GN:"2026-08-05", OZ:"2026-07-30", Y:"2026-08-04" },
+    { ws:"2026-06-29", we:"2026-07-05", AF:"2026-08-17", GN:"2026-08-12", OZ:"2026-08-06", Y:"2026-08-18" },
+    { ws:"2026-07-06", we:"2026-07-12", AF:"2026-08-24", GN:"2026-08-19", OZ:"2026-08-13", Y:"2026-08-18" },
+    { ws:"2026-07-13", we:"2026-07-19", AF:"2026-08-31", GN:"2026-08-26", OZ:"2026-08-20", Y:"2026-09-01" },
+    { ws:"2026-07-20", we:"2026-07-26", AF:"2026-09-14", GN:"2026-09-02", OZ:"2026-08-27", Y:"2026-09-15" },
+    { ws:"2026-07-27", we:"2026-08-02", AF:"2026-09-14", GN:"2026-09-09", OZ:"2026-09-03", Y:"2026-09-15" },
+    { ws:"2026-08-03", we:"2026-08-09", AF:"2026-09-21", GN:"2026-09-16", OZ:"2026-09-10", Y:"2026-09-15" },
+    { ws:"2026-08-10", we:"2026-08-16", AF:"2026-09-28", GN:"2026-09-23", OZ:"2026-09-17", Y:"2026-09-29" },
+    { ws:"2026-08-17", we:"2026-08-23", AF:"2026-10-05", GN:"2026-10-07", OZ:"2026-09-24", Y:"2026-10-13" },
+    { ws:"2026-08-24", we:"2026-08-30", AF:"2026-10-19", GN:"2026-10-07", OZ:"2026-10-01", Y:"2026-10-13" },
+    { ws:"2026-08-31", we:"2026-09-06", AF:"2026-10-19", GN:"2026-10-14", OZ:"2026-10-08", Y:"2026-10-13" },
+    { ws:"2026-09-07", we:"2026-09-13", AF:"2026-10-26", GN:"2026-10-21", OZ:"2026-10-15", Y:"2026-10-27" },
+    { ws:"2026-09-14", we:"2026-09-20", AF:"2026-11-02", GN:"2026-10-28", OZ:"2026-10-22", Y:"2026-10-27" },
+    { ws:"2026-09-21", we:"2026-09-27", AF:"2026-11-09", GN:"2026-11-04", OZ:"2026-10-29", Y:"2026-11-10" },
+    { ws:"2026-09-28", we:"2026-10-04", AF:"2026-11-16", GN:"2026-11-18", OZ:"2026-11-05", Y:"2026-11-24" },
+    { ws:"2026-10-05", we:"2026-10-11", AF:"2026-11-23", GN:"2026-11-18", OZ:"2026-11-12", Y:"2026-11-24" },
+
+    // Page 3
+    { ws:"2026-10-12", we:"2026-10-18", AF:"2026-11-30", GN:"2026-11-25", OZ:"2026-11-19", Y:"2026-11-24" },
+    { ws:"2026-10-19", we:"2026-10-25", AF:"2026-12-07", GN:"2026-12-02", OZ:"2026-11-26", Y:"2026-12-08" },
+    { ws:"2026-10-26", we:"2026-11-01", AF:"2026-12-14", GN:"2026-12-09", OZ:"2026-12-03", Y:"2026-12-08" },
+    { ws:"2026-11-02", we:"2026-11-08", AF:"2026-12-21", GN:"2026-12-16", OZ:"2026-12-10", Y:"2026-12-08" },
+    { ws:"2026-11-09", we:"2026-11-15", AF:"2026-12-28", GN:"2026-12-23", OZ:"2026-12-17", Y:"2026-12-22" },
+    { ws:"2026-11-16", we:"2026-11-22", AF:"2027-01-04", GN:"2026-12-30", OZ:"2026-12-24", Y:"2026-12-22" },
+    { ws:"2026-11-23", we:"2026-11-29", AF:"2027-01-11", GN:"2027-01-06", OZ:"2026-12-31", Y:"2027-01-05" },
+    { ws:"2026-11-30", we:"2026-12-06", AF:"2027-01-18", GN:"2027-01-13", OZ:"2027-01-07", Y:"2027-01-19" },
+    { ws:"2026-12-07", we:"2026-12-13", AF:"2027-01-25", GN:"2027-01-20", OZ:"2027-01-14", Y:"2027-01-19" },
+    { ws:"2026-12-14", we:"2026-12-20", AF:"2027-02-01", GN:"2027-01-27", OZ:"2027-01-21", Y:"2027-02-02" },
+    { ws:"2026-12-21", we:"2026-12-27", AF:"2027-02-08", GN:"2027-02-03", OZ:"2027-01-28", Y:"2027-02-02" },
+    { ws:"2026-12-28", we:"2027-01-03", AF:"2027-02-22", GN:"2027-02-10", OZ:"2027-02-04", Y:"2027-02-16" },
+    { ws:"2027-01-04", we:"2027-01-10", AF:"2027-02-22", GN:"2027-02-17", OZ:"2027-02-11", Y:"2027-02-16" },
+  ];
+
+  function findRowForArrestDate(arrestDate, mode) {
+    for (const r of rows) {
+      const ws = parseLocalDate(r.ws);
+      const we = parseLocalDate(r.we);
+      if (mode === "weekStart") {
+        // exact match to week start
+        if (toISODate(arrestDate) === r.ws) return r;
+      } else {
+        // week containing
+        if (isBetweenInclusive(arrestDate, ws, we)) return r;
+      }
+    }
+    return null;
+  }
+
+  function calculate() {
+    const out = document.getElementById("out");
+    out.innerHTML = "";
+
+    const arrestVal = document.getElementById("arrestDate").value;
+    const mode = document.getElementById("mode").value;
+
+    if (!arrestVal) {
+      out.innerHTML = `<div class="warn"><strong>Missing arrest date</strong>Please enter an arrest date.</div>`;
+      return;
+    }
+
+    const arrestDate = parseLocalDate(arrestVal);
+    const type = document.querySelector('input[name="ptype"]:checked').value;
+
+    let initial = document.getElementById("lastInitial").value.trim();
+    const grp = adultGroup(initial);
+
+    if (type === "adult" && !grp) {
+      out.innerHTML = `<div class="warn"><strong>Need a last-name initial (A–Z)</strong>Enter 1 letter so I can pick A–F / G–N / O–Z.</div>`;
+      return;
+    }
+
+    const row = findRowForArrestDate(arrestDate, mode);
+    if (!row) {
+      out.innerHTML = `<div class="warn"><strong>No match in table</strong>
+        Arrest date <span class="mono">${arrestVal}</span> is outside the date ranges loaded from the chart.</div>`;
+      return;
+    }
+
+    let returnableISO = null;
+    let lane = "";
+    if (type === "youth") {
+      returnableISO = row.Y;
+      lane = "Youth (Tuesday schedule in chart)";
+    } else {
+      if (grp === "AF") { returnableISO = row.AF; lane = "Adult A–F (Mondays)"; }
+      if (grp === "GN") { returnableISO = row.GN; lane = "Adult G–N (Wednesdays)"; }
+      if (grp === "OZ") { returnableISO = row.OZ; lane = "Adult O–Z (Thursdays)"; }
+    }
+
+    const returnableDate = parseLocalDate(returnableISO);
+    const wsNice = fmtDate(parseLocalDate(row.ws));
+    const weNice = fmtDate(parseLocalDate(row.we));
+
+    const courtroom = (type === "youth") ? "Court Room 203 @ 2:00PM" : "Court Room 103 @ 2:00PM";
+
+    out.innerHTML = `
+      <div class="result">
+        <h2>Result</h2>
+        <div><strong>Arrest date:</strong> ${fmtDate(arrestDate)}</div>
+        <div><strong>Matched week:</strong> ${wsNice} – ${weNice}</div>
+        <div><strong>Lane:</strong> ${lane}</div>
+        <div style="margin-top:8px;"><strong>Returnable court date:</strong> <span class="mono">${fmtDate(returnableDate)}</span></div>
+        <div><strong>Court:</strong> ${courtroom}</div>
+        <div class="small"><strong>Fingerprints note:</strong> Schedule after the first appearance date, Mon–Fri @ 9:30AM (per chart).</div>
+      </div>
+    `;
+  }
+
+  // UI wiring
+  const alphaBox = document.getElementById("alphaBox");
+  document.querySelectorAll('input[name="ptype"]').forEach(r => {
+    r.addEventListener("change", () => {
+      const type = document.querySelector('input[name="ptype"]:checked').value;
+      alphaBox.style.display = (type === "adult") ? "block" : "none";
+      calculate();
+    });
+  });
+
+  document.getElementById("calcBtn").addEventListener("click", calculate);
+  document.getElementById("todayBtn").addEventListener("click", () => {
+    const d = new Date();
+    document.getElementById("arrestDate").value = toISODate(d);
+    calculate();
+  });
+  document.getElementById("resetBtn").addEventListener("click", () => {
+    document.getElementById("arrestDate").value = "";
+    document.getElementById("lastInitial").value = "";
+    document.querySelector('input[name="ptype"][value="adult"]').checked = true;
+    document.getElementById("mode").value = "weekContaining";
+    alphaBox.style.display = "block";
+    document.getElementById("out").innerHTML = "";
+  });
+
+  // Auto-calc on input changes
+  ["arrestDate","lastInitial","mode"].forEach(id => {
+    document.getElementById(id).addEventListener("input", () => calculate());
+    document.getElementById(id).addEventListener("change", () => calculate());
+  });
+</script>
+</body>
+</html>
